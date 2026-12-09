@@ -1,0 +1,14 @@
+fastapi>=0.115,<1
+uvicorn[standard]
+sqlalchemy
+psycopg2-binary
+pydantic[email]
+pydantic-settings
+mailtrap
+bcrypt
+resend
+pyjwt
+pytest
+pytest-cov
+httpx==0.28.1
+python-docx

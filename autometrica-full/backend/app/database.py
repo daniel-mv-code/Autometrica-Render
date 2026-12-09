@@ -1,7 +1,6 @@
+
 from sqlalchemy import create_engine
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
-from typing import Optional
+from sqlalchemy.orm import declarative_base, sessionmaker
 import os
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -22,11 +21,11 @@ class Settings(BaseSettings):
     TWILIO_AUTH_TOKEN: str = ""
     TWILIO_PHONE_NUMBER: str = ""
 
-    # Configuración Resend (Envío de correos reales)
+    # Configuración Resend
     RESEND_API_KEY: str = ""
     RESEND_FROM: str = "AutoMétrica <onboarding@resend.dev>"
 
-    # Configuración opcional de inicialización desde variables de entorno (.env)
+    # Configuración opcional de inicialización
     SEED_TALLER_JSON: str = ""
     SEED_USERS_JSON: str = ""
 
@@ -37,37 +36,116 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
 ON_RENDER = os.getenv("RENDER", "").lower() == "true"
+
+# Verificar que Render tenga configurada la base de datos
 if ON_RENDER and not os.getenv("DATABASE_URL"):
     raise RuntimeError("DATABASE_URL es obligatoria en Render")
+
+# Normalizar la URL y especificar el controlador PostgreSQL
+settings.DATABASE_URL = settings.DATABASE_URL.strip()
+
 if settings.DATABASE_URL.startswith("postgres://"):
-    settings.DATABASE_URL = settings.DATABASE_URL.replace("postgres://", "postgresql://", 1)
+    settings.DATABASE_URL = settings.DATABASE_URL.replace(
+        "postgres://", "postgresql://", 1
+    )
+
+if settings.DATABASE_URL.startswith("postgresql://"):
+    settings.DATABASE_URL = settings.DATABASE_URL.replace(
+        "postgresql://", "postgresql+psycopg2://", 1
+    )
+
 if ON_RENDER and not settings.DATABASE_URL.startswith("postgresql"):
     raise RuntimeError("Render requiere PostgreSQL")
 
-# Configurar motor con fallback automático a SQLite si PostgreSQL no responde
+# Configurar conexión con la base de datos
 try:
-    connect_args = {"connect_timeout": 2} if settings.DATABASE_URL.startswith("postgresql") else {}
-    engine = create_engine(settings.DATABASE_URL, connect_args=connect_args)
+    connect_args = (
+        {"connect_timeout": 30}
+        if settings.DATABASE_URL.startswith("postgresql")
+        else {}
+    )
+
+    engine = create_engine(
+        settings.DATABASE_URL,
+        connect_args=connect_args,
+        pool_pre_ping=True
+    )
+
+    # Verificar la conexión
     with engine.connect() as conn:
         pass
-    print("[Base de Datos] Conectado exitosamente a PostgreSQL.")
-except Exception as e:
-    if ON_RENDER:
-        raise RuntimeError("No se pudo conectar a PostgreSQL en Render") from None
-    print("[Base de Datos] No se pudo conectar a PostgreSQL")
-    print("[Base de Datos] Activando fallback a base de datos SQLite local (autometrica_db.db)...")
-    sqlite_url = "sqlite:///./autometrica_db.db"
-    engine = create_engine(sqlite_url, connect_args={"check_same_thread": False})
 
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    print(
+        f"[Base de Datos] Conectado exitosamente a {engine.dialect.name}.",
+        flush=True
+    )
+
+except Exception as e:
+
+    # Mostrar diagnóstico sin exponer credenciales
+    print(
+        f"[Base de Datos] Tipo de error: {type(e).__name__}",
+        flush=True
+    )
+
+    original = getattr(e, "orig", e)
+    mensaje = str(original).lower()
+
+    causas = (
+        "password authentication failed",
+        "connection refused",
+        "timeout",
+        "could not translate host name",
+        "does not exist",
+        "no module named",
+        "ssl",
+        "invalid",
+        "network is unreachable",
+        "no route to host"
+    )
+
+    for causa in causas:
+        if causa in mensaje:
+            print(
+                f"[Base de Datos] Diagnostico: {causa}",
+                flush=True
+            )
+
+    # En Render no permitir fallback a SQLite
+    if ON_RENDER:
+        raise RuntimeError(
+            "No se pudo conectar a PostgreSQL en Render"
+        ) from None
+
+    # Fallback únicamente para ejecución local
+    print("[Base de Datos] No se pudo conectar a PostgreSQL")
+    print("[Base de Datos] Activando fallback a SQLite local...")
+
+    sqlite_url = "sqlite:///./autometrica_db.db"
+
+    engine = create_engine(
+        sqlite_url,
+        connect_args={"check_same_thread": False}
+    )
+
+
+# Configuración de sesiones
+SessionLocal = sessionmaker(
+    autocommit=False,
+    autoflush=False,
+    bind=engine
+)
+
 Base = declarative_base()
 
 
+# Obtener una sesión de base de datos
 def get_db():
     db = SessionLocal()
+
     try:
         yield db
     finally:
         db.close()
-
